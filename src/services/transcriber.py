@@ -20,6 +20,7 @@ import torch
 from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor, Pipeline, pipeline
 import whisper
 
+from src.apps.system import UserTier, get_system_manager
 from src.helpers import AppError
 from src.helpers.audio import (
     apply_noise_reduction,
@@ -33,6 +34,7 @@ from src.schema.transcription import TranscriptionResponse
 logger = setup_logger(Settings.LOG_DIR / "service.log", name="whisper.services.transcriber")
 
 STANDARD_WHISPER_MODELS = {"tiny", "base", "small", "medium", "large", "turbo"}
+_SILENCE_RMS_FLOOR = 0.002
 
 
 class _HfInferenceOutput(BaseModel):
@@ -90,10 +92,16 @@ class TranscriberService:
             dtype=self._torch_dtype,
             low_cpu_mem_usage=True,
             device_map=self._device,
+            attn_implementation="sdpa",
             cache_dir=cache_dir,
             local_files_only=local_files_only,
         )
-        gen_dict = hf_model.generation_config.to_dict() if hf_model.generation_config is not None else {}
+        hf_model.config.use_cache = True
+        if hf_model.generation_config is not None:
+            hf_model.generation_config.use_cache = True
+            gen_dict = hf_model.generation_config.to_dict()
+        else:
+            gen_dict = {}
         self._hf_supports_language[model_name] = "lang_to_id" in gen_dict
         processor = AutoProcessor.from_pretrained(
             model_name,
@@ -152,6 +160,8 @@ class TranscriberService:
         self, hf_pipe: Pipeline, chunk: np.ndarray,
         model_name: str, language: str | None,
     ) -> str:
+        if len(chunk) == 0 or float(np.sqrt(np.mean(chunk * chunk))) < _SILENCE_RMS_FLOOR:
+            return ""
         if language and self._hf_supports_language.get(model_name, False):
             res = hf_pipe(chunk, generate_kwargs={"language": language})
             return _HfInferenceOutput.model_validate(res).text.strip()
@@ -190,6 +200,28 @@ class TranscriberService:
             detected_lang = str(result.get("language", language or "")).strip()
             return text, detected_lang
 
+    async def _prepare_audio(self, audio_bytes: bytes, abs_path: str, apply_nr: bool) -> np.ndarray:
+        raw_audio = await asyncio.to_thread(decode_audio_bytes, audio_bytes, abs_path)
+        if not apply_nr:
+            return raw_audio
+        processed = await asyncio.to_thread(apply_noise_reduction, raw_audio, 16000)
+        if self._current_model_type != "hf":
+            await asyncio.to_thread(save_pcm_wav, processed, abs_path, 16000)
+        return processed
+
+    async def _run_inference(
+        self,
+        processed_audio: np.ndarray,
+        abs_path: str,
+        target_model: str,
+        target_lang: str | None,
+    ) -> tuple[str, str]:
+        if self._current_model_type == "hf":
+            text = await asyncio.to_thread(self._execute_hf_inference, processed_audio, target_model, target_lang)
+            return text, target_lang or "bn"
+        text, detected_lang = await asyncio.to_thread(self._execute_whisper_inference, abs_path, target_lang)
+        return text, detected_lang or target_lang or "en"
+
     async def transcribe(
         self,
         audio_bytes: bytes,
@@ -198,15 +230,18 @@ class TranscriberService:
         noise_reduction: bool | None = None,
     ) -> TranscriptionResponse:
         start_time = time.perf_counter()
-
         target_model = (model_name or Settings.DEFAULT_MODEL).strip()
-        target_lang = (language or Settings.DEFAULT_LANGUAGE).strip().lower()
-        if not target_lang or target_lang == "auto":
-            target_lang = None
-
+        raw_lang = (language or Settings.DEFAULT_LANGUAGE).strip().lower()
+        target_lang = None if not raw_lang or raw_lang == "auto" else raw_lang
         apply_nr = Settings.NOISE_REDUCTION_DEFAULT if noise_reduction is None else noise_reduction
 
-        await self.ensure_model_loaded(target_model)
+        system_manager = get_system_manager()
+        permit = await system_manager.acquire_resource_permit(
+            workload_type="ml",
+            job_id=f"stt_{uuid.uuid4().hex[:12]}",
+            user_tier=UserTier.PREMIUM,
+            timeout=60.0,
+        )
 
         ensure_dir("data/tmp")
         temp_rel = f"data/tmp/{uuid.uuid4().hex}.wav"
@@ -214,40 +249,24 @@ class TranscriberService:
         abs_path = get_abs_path(temp_rel)
 
         try:
-            raw_audio = await asyncio.to_thread(decode_audio_bytes, audio_bytes, abs_path)
-
-            if apply_nr:
-                processed_audio = await asyncio.to_thread(apply_noise_reduction, raw_audio, 16000)
-                await asyncio.to_thread(save_pcm_wav, processed_audio, abs_path, 16000)
-            else:
-                processed_audio = raw_audio
-
-            if self._current_model_type == "hf":
-                text = await asyncio.to_thread(
-                    self._execute_hf_inference,
-                    processed_audio,
-                    target_model,
-                    target_lang,
-                )
-                final_lang = target_lang or "bn"
-            else:
-                text, detected_lang = await asyncio.to_thread(
-                    self._execute_whisper_inference,
-                    abs_path,
-                    target_lang,
-                )
-                final_lang = detected_lang or target_lang or "en"
-
-            duration = round(time.perf_counter() - start_time, 3)
-
+            await self.ensure_model_loaded(target_model)
+            processed_audio = await self._prepare_audio(audio_bytes, abs_path, apply_nr)
+            text, final_lang = await self._run_inference(processed_audio, abs_path, target_model, target_lang)
+            if permit.gpu_enabled:
+                system_manager.record_device_success(f"cuda:{permit.gpu_device_id}")
             return TranscriptionResponse(
                 text=text.strip(),
                 language=final_lang,
                 model=target_model,
                 noise_reduction=apply_nr,
-                duration_seconds=duration,
+                duration_seconds=round(time.perf_counter() - start_time, 3),
             )
+        except Exception as exc:
+            if permit.gpu_enabled and "cuda" in str(exc).lower():
+                system_manager.record_device_failure(f"cuda:{permit.gpu_device_id}", reason=str(exc))
+            raise
         finally:
+            system_manager.release_resource_permit(permit)
             if exists(temp_rel):
                 try:
                     delete(temp_rel)

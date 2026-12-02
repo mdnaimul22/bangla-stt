@@ -150,3 +150,35 @@ def get_rel_path(path: Union[str, Path], base: Union[str, Path, None] = None) ->
     if p_str.startswith(clean_base + "/"):
         return p_str[len(clean_base) + 1:].lstrip("/")
     return p_str
+
+
+def sys_exists(path: str) -> bool:
+    try:
+        return Path(path).exists()
+    except OSError:
+        return False
+
+
+def sys_is_file(path: str) -> bool:
+    try:
+        return Path(path).is_file()
+    except OSError:
+        return False
+
+
+def sys_is_dir(path: str) -> bool:
+    try:
+        return Path(path).is_dir()
+    except OSError:
+        return False
+
+
+def sys_list_dir(path: str) -> list[str]:
+    try:
+        return [entry.name for entry in Path(path).iterdir()]
+    except OSError:
+        return []
+
+
+def sys_read_text(path: str, encoding: str = "utf-8") -> str:
+    return Path(path).read_text(encoding=encoding)

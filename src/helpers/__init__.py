@@ -22,6 +22,7 @@ from .exceptions import (
 from .middleware import register_middleware
 from .nginx import generate_nginx_config
 from .port_utils import get_pid, is_port_free, kill_pid
+from .process_env import inject_gpu_library_env
 from .rate_limit import RateLimiter
 from .tailscale import (
     is_tailscale_installed,
@@ -46,6 +47,7 @@ __all__ = [
     "relative_time",
     "get_pid",
     "kill_pid",
+    "inject_gpu_library_env",
     "is_port_free",
     "register_cors",
     "register_middleware",

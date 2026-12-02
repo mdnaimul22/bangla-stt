@@ -1,22 +1,35 @@
 import os
 import re
-from pathlib import Path
 
-from .paths import PROJECT_ROOT
 from . import files
 
 _DOTENV_PATH = ".env"
 
 
+def parse_env_dict(path: str = _DOTENV_PATH) -> dict[str, str]:
+    if not files.exists(path):
+        return {}
+    parsed: dict[str, str] = {}
+    for line in files.read_text(path).splitlines():
+        clean = line.strip()
+        if not clean or clean.startswith("#") or "=" not in clean:
+            continue
+        key, _, value = clean.partition("=")
+        parsed[key.strip()] = value.strip().strip('"').strip("'")
+    return parsed
+
+
+def sync_process_env(key: str, value: str) -> None:
+    os.environ[key] = value
+
+
+def get_process_env() -> dict[str, str]:
+    return dict(os.environ)
+
+
 def load_dotenv(path: str = _DOTENV_PATH) -> None:
-    if files.exists(path):
-        for line in files.read_text(path).splitlines():
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            if "=" in line:
-                key, _, value = line.partition("=")
-                os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+    for key, value in parse_env_dict(path).items():
+        os.environ.setdefault(key, value)
     os.environ.setdefault("HF_DEACTIVATE_ASYNC_LOAD", "1")
 
 
