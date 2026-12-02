@@ -133,3 +133,18 @@ async def test_transcribe_real_audio_file(client: AsyncClient):
     assert "text" in data
     assert len(data["text"]) > 0
     assert data["language"] == "bn"
+
+
+@pytest.mark.asyncio
+async def test_transcribe_long_audio_over_60_seconds(client: AsyncClient):
+    wav_bytes = create_dummy_wav_bytes(duration_sec=65.0)
+    response = await client.post(
+        "/v1/audio/transcriptions",
+        headers={"Authorization": f"Bearer {TEST_API_KEY}"},
+        files={"file": ("long_audio.wav", wav_bytes, "audio/wav")},
+        data={"model": "shhossain/whisper-base-bn", "language": "bn", "noise_reduction": "false"},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert "text" in data
+    assert data["model"] == "shhossain/whisper-base-bn"

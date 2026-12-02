@@ -1,4 +1,10 @@
-from .audio import apply_noise_reduction, decode_audio_bytes, save_pcm_wav
+from .audio import (
+    apply_noise_reduction,
+    decode_audio_bytes,
+    merge_chunk_texts,
+    save_pcm_wav,
+    split_audio_on_silence,
+)
 from .auth import verify_api_key
 from .cors import register_cors
 from .date_utils import format_iso, parse_iso, relative_time, time_now, time_now_iso
@@ -50,6 +56,8 @@ __all__ = [
     "decode_audio_bytes",
     "apply_noise_reduction",
     "save_pcm_wav",
+    "split_audio_on_silence",
+    "merge_chunk_texts",
     "is_tailscale_installed",
     "setup_tailscale_ingress",
     "reset_tailscale_serve",

@@ -13,15 +13,19 @@ class Settings(BaseSettings):
 
     RAW_LOG_DIR: str = Field(default="logs", validation_alias="LOG_DIR")
     RAW_DATA_DIR: str = Field(default="data", validation_alias="DATA_DIR")
+    RAW_MODEL_DIR: str = Field(default="data/models", validation_alias="MODEL_CACHE_DIR")
 
     API_HOST: str = Field(default="0.0.0.0", validation_alias="API_HOST")
     API_PORT: int = Field(default=8020, validation_alias="API_PORT")
+    API_RELOAD: bool = Field(default=False, validation_alias="API_RELOAD")
 
     API_KEY: str = Field(default="sk-whisper-bn-secret", validation_alias="API_KEY")
 
     DEFAULT_MODEL: str = Field(default="shhossain/whisper-base-bn", validation_alias="DEFAULT_MODEL")
     DEFAULT_LANGUAGE: str = Field(default="bn", validation_alias="DEFAULT_LANGUAGE")
     NOISE_REDUCTION_DEFAULT: bool = Field(default=True, validation_alias="NOISE_REDUCTION_DEFAULT")
+    MAX_CHUNK_SECONDS: float = Field(default=28.0, validation_alias="MAX_CHUNK_SECONDS")
+    HF_DEACTIVATE_ASYNC_LOAD: bool = Field(default=True, validation_alias="HF_DEACTIVATE_ASYNC_LOAD")
 
     PUBLIC_URL: str = Field(default="", validation_alias="PUBLIC_URL")
     TAILSCALE_FUNNEL_PORT: int = Field(default=10000, validation_alias="TAILSCALE_FUNNEL_PORT")
@@ -43,6 +47,10 @@ class Settings(BaseSettings):
     @property
     def DATA_DIR(self) -> Path:
         return self._resolve(self.RAW_DATA_DIR)
+
+    @property
+    def model_cache_dir(self) -> Path:
+        return self._resolve(self.RAW_MODEL_DIR)
 
     @property
     def is_production(self) -> bool:

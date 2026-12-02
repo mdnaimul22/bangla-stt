@@ -81,15 +81,16 @@ async def health_check() -> HealthResponse:
 
  
 if __name__ == "__main__":
-    host = Settings.API_HOST
+    app_host = Settings.API_HOST
     api_port = Settings.API_PORT
+    app_reload = Settings.API_RELOAD
 
     kill_pid(api_port)
 
-    logger.info(f"Starting Whisper STT API on http://{host}:{api_port}")
+    logger.info(f"Starting Whisper STT API on http://{app_host}:{api_port}")
     uvicorn.run(
         "main:app",
-        host=host,
+        host=app_host,
         port=api_port,
-        reload=True,
+        reload=app_reload,
     )

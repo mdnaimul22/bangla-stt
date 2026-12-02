@@ -9,15 +9,15 @@ _DOTENV_PATH = ".env"
 
 
 def load_dotenv(path: str = _DOTENV_PATH) -> None:
-    if not files.exists(path):
-        return
-    for line in files.read_text(path).splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        if "=" in line:
-            key, _, value = line.partition("=")
-            os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+    if files.exists(path):
+        for line in files.read_text(path).splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if "=" in line:
+                key, _, value = line.partition("=")
+                os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+    os.environ.setdefault("HF_DEACTIVATE_ASYNC_LOAD", "1")
 
 
 def set_value(key: str, value: str, path: str = _DOTENV_PATH) -> None:
