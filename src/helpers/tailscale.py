@@ -56,20 +56,45 @@ def get_tailscale_guidance(kind: str = "install", auth_url: str | None = None) -
     return ""
 
 
+async def _drain_stream(stream: asyncio.StreamReader | None, chunks: list[bytes]) -> None:
+    if stream is None:
+        return
+    while True:
+        chunk = await stream.read(4096)
+        if not chunk:
+            break
+        chunks.append(chunk)
+
+
 async def run_tailscale_cmd(args: list[str], timeout: float = 10.0) -> tuple[int, str, str]:
     proc = await asyncio.create_subprocess_exec(
         "tailscale",
         *args,
+        stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
+    out_chunks: list[bytes] = []
+    err_chunks: list[bytes] = []
+    out_task = asyncio.create_task(_drain_stream(proc.stdout, out_chunks))
+    err_task = asyncio.create_task(_drain_stream(proc.stderr, err_chunks))
     try:
-        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-        return proc.returncode, stdout.decode().strip(), stderr.decode().strip()
+        await asyncio.wait_for(asyncio.gather(proc.wait(), out_task, err_task), timeout=timeout)
+        stdout = b"".join(out_chunks).decode(errors="replace").strip()
+        stderr = b"".join(err_chunks).decode(errors="replace").strip()
+        return proc.returncode if proc.returncode is not None else -1, stdout, stderr
     except asyncio.TimeoutError:
         proc.kill()
         await proc.wait()
-        return -1, "", f"Command 'tailscale {' '.join(args)}' timed out after {timeout}s"
+        out_task.cancel()
+        err_task.cancel()
+        await asyncio.gather(out_task, err_task, return_exceptions=True)
+        partial_out = b"".join(out_chunks).decode(errors="replace").strip()
+        partial_err = b"".join(err_chunks).decode(errors="replace").strip()
+        details = "\n".join(part for part in (partial_err, partial_out) if part)
+        base_msg = f"Command 'tailscale {' '.join(args)}' timed out after {timeout}s"
+        full_err = f"{base_msg}\n{details}" if details else base_msg
+        return -1, partial_out, full_err
 
 
 async def get_tailscale_status() -> dict:
@@ -91,6 +116,15 @@ async def reset_tailscale_serve() -> bool:
     return True
 
 
+def _format_funnel_url(host_port: str, dns_name: str) -> str:
+    if ":" not in host_port:
+        return f"https://{host_port}"
+    _, port_str = host_port.rsplit(":", 1)
+    if port_str == "443":
+        return f"https://{dns_name}"
+    return f"https://{dns_name}:{port_str}"
+
+
 def _find_funnel_url(funnel_data: dict, target_port: int, dns_name: str) -> str | None:
     target_needle = f":{target_port}"
     web_map = funnel_data.get("Web", {})
@@ -100,26 +134,24 @@ def _find_funnel_url(funnel_data: dict, target_port: int, dns_name: str) -> str 
             continue
         handlers = node.get("Handlers", {})
         for h in handlers.values():
-            proxy_url = str(h.get("Proxy", ""))
-            if target_needle in proxy_url:
-                if ":" in host_port:
-                    _, port_str = host_port.rsplit(":", 1)
-                    if port_str == "443":
-                        return f"https://{dns_name}"
-                    return f"https://{dns_name}:{port_str}"
-                return f"https://{host_port}"
+            if target_needle in str(h.get("Proxy", "")):
+                return _format_funnel_url(host_port, dns_name)
     return None
 
 
 async def ensure_tailscale_funnel(target_port: int, public_port: int = 10000) -> bool:
     cmd = (
-        ["funnel", "--bg", f"--https={public_port}", str(target_port)]
+        ["funnel", "--bg", "--yes", f"--https={public_port}", str(target_port)]
         if public_port != 443
-        else ["funnel", "--bg", str(target_port)]
+        else ["funnel", "--bg", "--yes", str(target_port)]
     )
-    frc, fout, ferr = await run_tailscale_cmd(cmd)
+    frc, fout, ferr = await run_tailscale_cmd(cmd, timeout=30.0)
+    if frc != 0 and "flag provided but not defined" in ferr:
+        fallback_cmd = [arg for arg in cmd if arg != "--yes"]
+        frc, fout, ferr = await run_tailscale_cmd(fallback_cmd, timeout=30.0)
     if frc != 0:
-        logger.error(f"Failed to enable Tailscale Funnel: {ferr or fout}")
+        details = ferr or fout
+        logger.error(f"Failed to enable Tailscale Funnel: {details}")
         return False
     return True
 
